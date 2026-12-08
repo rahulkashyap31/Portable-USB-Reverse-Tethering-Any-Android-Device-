@@ -1,0 +1,4 @@
+platform-tools/
+*.zip
+*.log
+*.tmp

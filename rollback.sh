@@ -1,6 +1,18 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Immediate recovery script for iQOO 7 (vivo I2012) debloating
 # Run this script while your device is connected via ADB to restore all uninstalled packages.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/setup-adb.sh
+source "$SCRIPT_DIR/scripts/setup-adb.sh"
+
+if ! adb devices | tail -n +2 | grep -q $'\tdevice$'; then
+    echo "[ERROR] No authorized Android device detected." >&2
+    echo "        Connect your phone via USB with USB Debugging enabled and try again." >&2
+    exit 1
+fi
 
 echo "Restoring uninstalled packages for user 0..."
 

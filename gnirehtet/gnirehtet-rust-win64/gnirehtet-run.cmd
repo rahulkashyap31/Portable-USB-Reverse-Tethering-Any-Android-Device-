@@ -1,2 +1,1 @@
-@gnirehtet.exe run
-@pause
+@call "%~dp0..\..\start-reverse-tethering.bat"
