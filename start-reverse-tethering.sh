@@ -29,12 +29,13 @@ if [[ -z "$GNIREHTET_BIN" ]]; then
     exit 1
 fi
 
-if [[ -f "$SCRIPT_DIR/gnirehtet/gnirehtet-rust-win64/gnirehtet.apk" && -z "${GNIREHTET_APK:-}" ]]; then
-    export GNIREHTET_APK="$SCRIPT_DIR/gnirehtet/gnirehtet-rust-win64/gnirehtet.apk"
+DEFAULT_APK="$SCRIPT_DIR/gnirehtet/gnirehtet-rust-win64/gnirehtet.apk"
+if [[ -f "$DEFAULT_APK" && -z "${GNIREHTET_APK:-}" ]]; then
+    export GNIREHTET_APK="$DEFAULT_APK"
 fi
 
 echo "======================================================="
-echo "       Gnirehtet USB Reverse Tethering (Portable)"
+echo "    Gnirehtet USB Reverse Tethering (Any Android)"
 echo "======================================================="
 echo "[OK] Using ADB: $ADB"
 echo "[OK] Using gnirehtet: $GNIREHTET_BIN"
@@ -76,31 +77,68 @@ while true; do
 
     if [[ $waited_msg -eq 0 ]]; then
         waited_msg=1
-        echo "[WAITING] Connect your Android phone via USB with USB Debugging enabled..."
+        echo "[WAITING] Connect any Android phone via USB with USB Debugging enabled..."
     fi
     sleep 2
 done
 
+get_prop() {
+    adb -s "$1" shell getprop "$2" 2>/dev/null | tr -d '\r' || true
+}
+
+prepare_device() {
+    local serial="$1"
+    local mfr model ver sdk
+    mfr="$(get_prop "$serial" ro.product.manufacturer)"
+    model="$(get_prop "$serial" ro.product.model)"
+    ver="$(get_prop "$serial" ro.build.version.release)"
+    sdk="$(get_prop "$serial" ro.build.version.sdk)"
+    echo "[OK] Connected: ${mfr:+$mfr }${model:-Android Device} (Android ${ver:-?}, API ${sdk:-?}) [$serial]"
+
+    if [[ "$sdk" =~ ^[0-9]+$ ]] && (( sdk < 21 )); then
+        echo "[ERROR] Device $serial runs Android API $sdk. Gnirehtet requires Android 5.0 (API 21) or newer." >&2
+        exit 1
+    fi
+
+    if ! adb -s "$serial" shell pm list packages com.genymobile.gnirehtet 2>/dev/null | grep -q "com.genymobile.gnirehtet"; then
+        if [[ -n "${GNIREHTET_APK:-}" && -f "$GNIREHTET_APK" ]]; then
+            echo "[INFO] Installing Gnirehtet VPN client (gnirehtet.apk) on $serial..."
+            if ! adb -s "$serial" install -r "$GNIREHTET_APK"; then
+                echo "[ERROR] Could not install gnirehtet.apk on $serial." >&2
+                echo "        On Xiaomi/MIUI/HyperOS enable 'Install via USB'; on OPPO/realme/OnePlus enable 'Disable permission monitoring'." >&2
+                exit 1
+            fi
+        fi
+    fi
+
+    if [[ "${mfr,,} ${model,,}" =~ (vivo|iqoo) ]]; then
+        echo "- Tip (iQOO / vivo): Keep Airplane Mode ON if needed to prevent modem reboots."
+    fi
+}
+
 if [[ ${#ready_devices[@]} -eq 1 ]]; then
     serial="${ready_devices[0]}"
-    model="$(adb -s "$serial" shell getprop ro.product.model 2>/dev/null | tr -d '\r' || true)"
-    echo "[OK] Connected device: ${model:-Android Device} ($serial)"
+    prepare_device "$serial"
     echo "Starting Reverse Tethering relay (Ctrl+C to stop)..."
-    exec "$GNIREHTET_BIN" run "$serial"
+    exec "$GNIREHTET_BIN" run "$serial" "$@"
 else
     echo "Multiple Android devices detected:"
     for i in "${!ready_devices[@]}"; do
         s="${ready_devices[$i]}"
-        model="$(adb -s "$s" shell getprop ro.product.model 2>/dev/null | tr -d '\r' || true)"
-        echo "  [$((i+1))] ${model:-Android Device} ($s)"
+        mfr="$(get_prop "$s" ro.product.manufacturer)"
+        model="$(get_prop "$s" ro.product.model)"
+        ver="$(get_prop "$s" ro.build.version.release)"
+        echo "  [$((i+1))] ${mfr:+$mfr }${model:-Android Device} (Android ${ver:-?}) [$s]"
     done
     echo "  [A] All devices (autorun)"
     read -r -p "Select device [1-${#ready_devices[@]}] or A: " pick
     if [[ "$pick" == "A" || "$pick" == "a" ]]; then
-        exec "$GNIREHTET_BIN" autorun
+        exec "$GNIREHTET_BIN" autorun "$@"
     fi
     if [[ "$pick" =~ ^[0-9]+$ ]] && (( pick >= 1 && pick <= ${#ready_devices[@]} )); then
-        exec "$GNIREHTET_BIN" run "${ready_devices[$((pick-1))]}"
+        serial="${ready_devices[$((pick-1))]}"
+        prepare_device "$serial"
+        exec "$GNIREHTET_BIN" run "$serial" "$@"
     fi
     echo "[ERROR] Invalid selection." >&2
     exit 1
