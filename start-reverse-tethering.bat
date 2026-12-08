@@ -1,13 +1,14 @@
 @echo off
-title USB Reverse Tethering (Portable)
+title USB Reverse Tethering (Any Android Device)
 
 for %%I in ("%~dp0.") do set "PROJECT_ROOT=%%~fI"
 set "GNIREHTET_DIR=%PROJECT_ROOT%\gnirehtet\gnirehtet-rust-win64"
 set "GNIREHTET_EXE=%GNIREHTET_DIR%\gnirehtet.exe"
 set "GNIREHTET_APK=%GNIREHTET_DIR%\gnirehtet.apk"
+set "EXTRA_ARGS=%*"
 
 echo =======================================================
-echo        Gnirehtet USB Reverse Tethering (Portable)
+echo     Gnirehtet USB Reverse Tethering (Any Android)
 echo =======================================================
 echo.
 
@@ -37,6 +38,7 @@ tasklist /fi "imagename eq gnirehtet.exe" 2>nul | find /i "gnirehtet.exe" >nul
 if not errorlevel 1 (
     echo.
     echo [WARN] Another gnirehtet.exe process is already running ^(port 31416 may be in use^).
+    set "KILL_PREV="
     set /p "KILL_PREV=Stop the existing process and continue? [Y/n]: "
     if /i "%KILL_PREV%"=="n" (
         echo Cancelled.
@@ -91,7 +93,7 @@ if "%WAITED_MSG%"=="0" (
     set "WAITED_MSG=1"
     echo.
     echo [WAITING] No Android device detected yet.
-    echo   1. Connect your phone via a data-capable USB cable.
+    echo   1. Connect any Android phone via a data-capable USB cable.
     echo   2. Enable Developer Options ^> USB Debugging on your phone.
     echo   3. If prompted for USB mode, select "File Transfer / MTP".
     echo   Waiting for device... ^(Press Ctrl+C to cancel^)
@@ -105,7 +107,7 @@ if %READY_COUNT% EQU 1 (
     set "TARGET_SERIAL=%DEV_1%"
     set "RUN_MODE=run"
     call :print_device_info "%DEV_1%"
-    goto start_relay
+    goto prepare_device
 )
 
 echo Multiple Android devices detected:
@@ -120,6 +122,7 @@ goto list_loop
 :choose_device
 echo   [A] All devices ^(autorun^)
 echo.
+set "PICK="
 set /p "PICK=Select device number [1-%READY_COUNT%] or A for all: "
 if /i "%PICK%"=="A" (
     set "RUN_MODE=autorun"
@@ -133,19 +136,32 @@ if not defined TARGET_SERIAL (
 )
 set "RUN_MODE=run"
 
+:prepare_device
+call :check_device_compat "%TARGET_SERIAL%"
+if errorlevel 1 (
+    pause
+    exit /b 1
+)
+
+call :ensure_gnirehtet_client "%TARGET_SERIAL%"
+if errorlevel 1 (
+    pause
+    exit /b 1
+)
+
 :start_relay
 echo.
 echo Starting Reverse Tethering relay...
-echo - Tap "OK" on your phone if a VPN Connection Request prompt appears.
-echo - Note for iQOO / vivo devices: keep Airplane Mode ON if needed to prevent modem reboots.
+echo - Tap "OK" on your phone if a "VPN Connection Request" prompt appears.
 echo - Keep this window open while using internet on your phone ^(Press Ctrl+C to stop^).
+if "%RUN_MODE%"=="run" call :show_brand_tips "%TARGET_SERIAL%"
 echo.
 
 pushd "%GNIREHTET_DIR%"
 if "%RUN_MODE%"=="autorun" (
-    gnirehtet.exe autorun
+    gnirehtet.exe autorun %EXTRA_ARGS%
 ) else (
-    gnirehtet.exe run "%TARGET_SERIAL%"
+    gnirehtet.exe run "%TARGET_SERIAL%" %EXTRA_ARGS%
 )
 set "RUN_EXIT=%ERRORLEVEL%"
 popd
@@ -153,6 +169,10 @@ popd
 echo.
 if not "%RUN_EXIT%"=="0" (
     echo [INFO] Gnirehtet exited with code %RUN_EXIT%.
+    echo        If internet didn't load, check:
+    echo          - Tap "OK" on the Android VPN Connection Request dialog.
+    echo          - Set Android Settings ^> Network ^> Private DNS to Off or Automatic.
+    echo          - Or try custom DNS: start-reverse-tethering.bat -d 1.1.1.1,8.8.8.8
 ) else (
     echo [INFO] Reverse Tethering stopped.
 )
@@ -177,27 +197,79 @@ if "%~2"=="offline" (
 )
 exit /b 0
 
-:get_model
+:get_device_props
+set "TMP_MFR="
 set "TMP_MODEL=Android Device"
-for /f "delims=" %%M in ('adb -s "%~1" shell getprop ro.product.model 2^>nul') do (
-    if not "%%M"=="" set "TMP_MODEL=%%M"
-)
+set "TMP_VER=?"
+set "TMP_SDK=0"
+for /f "delims=" %%M in ('adb -s "%~1" shell getprop ro.product.manufacturer 2^>nul') do set "TMP_MFR=%%M"
+for /f "delims=" %%M in ('adb -s "%~1" shell getprop ro.product.model 2^>nul') do if not "%%M"=="" set "TMP_MODEL=%%M"
+for /f "delims=" %%M in ('adb -s "%~1" shell getprop ro.build.version.release 2^>nul') do if not "%%M"=="" set "TMP_VER=%%M"
+for /f "delims=" %%M in ('adb -s "%~1" shell getprop ro.build.version.sdk 2^>nul') do if not "%%M"=="" set "TMP_SDK=%%M"
 exit /b 0
 
 :print_device_info
-call :get_model "%~1"
-echo [OK] Connected device: %TMP_MODEL% ^(%~1^)
+call :get_device_props "%~1"
+if defined TMP_MFR (
+    echo [OK] Connected: %TMP_MFR% %TMP_MODEL% ^(Android %TMP_VER%, API %TMP_SDK%^) [%~1]
+) else (
+    echo [OK] Connected: %TMP_MODEL% ^(Android %TMP_VER%, API %TMP_SDK%^) [%~1]
+)
 exit /b 0
 
 :show_numbered_device
 call set "CUR_SER=%%DEV_%~1%%"
-call :get_model "%CUR_SER%"
-echo   [%~1] %TMP_MODEL% ^(%CUR_SER%^)
+call :get_device_props "%CUR_SER%"
+if defined TMP_MFR (
+    echo   [%~1] %TMP_MFR% %TMP_MODEL% ^(Android %TMP_VER%^) [%CUR_SER%]
+) else (
+    echo   [%~1] %TMP_MODEL% ^(Android %TMP_VER%^) [%CUR_SER%]
+)
 exit /b 0
 
 :resolve_pick
 set "TARGET_SERIAL="
 for /l %%I in (1,1,%READY_COUNT%) do (
     if "%~1"=="%%I" call set "TARGET_SERIAL=%%DEV_%%I%%"
+)
+exit /b 0
+
+:check_device_compat
+call :get_device_props "%~1"
+set /a TMP_SDK_NUM=0
+set /a TMP_SDK_NUM=%TMP_SDK% 2>nul
+if %TMP_SDK_NUM% GTR 0 if %TMP_SDK_NUM% LSS 21 (
+    echo [ERROR] Device %~1 runs Android API %TMP_SDK_NUM%.
+    echo         Gnirehtet requires Android 5.0 ^(API 21^) or newer.
+    exit /b 1
+)
+exit /b 0
+
+:ensure_gnirehtet_client
+set "PKG_INSTALLED="
+for /f "delims=" %%P in ('adb -s "%~1" shell pm list packages com.genymobile.gnirehtet 2^>nul') do set "PKG_INSTALLED=%%P"
+if defined PKG_INSTALLED exit /b 0
+
+echo [INFO] Installing Gnirehtet VPN client ^(gnirehtet.apk^) on %~1...
+adb -s "%~1" install -r "%GNIREHTET_APK%"
+if not errorlevel 1 (
+    echo [OK] Gnirehtet client installed.
+    exit /b 0
+)
+
+echo.
+echo [ERROR] Could not install gnirehtet.apk on device %~1.
+echo         Check your phone settings depending on your device brand:
+echo         - Xiaomi / Redmi / POCO ^(MIUI/HyperOS^): Enable "Install via USB" and
+echo           "USB debugging (Security settings)" in Developer Options.
+echo         - OPPO / realme / OnePlus: Enable "Disable permission monitoring" in Developer Options.
+echo         - Any Android: Unlock screen and accept any Play Protect / install prompt.
+exit /b 1
+
+:show_brand_tips
+call :get_device_props "%~1"
+echo %TMP_MFR% %TMP_MODEL% | findstr /i "vivo iqoo" >nul
+if not errorlevel 1 (
+    echo - Tip ^(iQOO / vivo^): Keep Airplane Mode ON if needed to prevent modem reboots.
 )
 exit /b 0
